@@ -360,5 +360,28 @@ ul.plain{margin:0;padding-left:1.1em}.plain-pre{white-space:pre-line;margin:0}
 .hr-me{gap:var(--s1);padding:var(--s3) var(--s4);margin:0}
 .hr-me-top{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2)}
 .hr-me-note{margin:0}
+/* 당번: 직원 화면의 "내 당번" 카드(당번이 없으면 비어 높이 0)와 당번 관리 화면 */
+.duty-me-host{max-width:560px;margin:0 auto;padding:var(--s2) var(--gutter) 0}
+.duty-me-host:empty{display:none}
+.duty-me{gap:var(--s2);padding:var(--s3) var(--s4);margin:0}
+.duty-me-item{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:var(--s2)}
+.duty-me-item.now{border-left:4px solid var(--red);padding-left:var(--s3)}
+.duty-me-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s2)}
+.duty-me-when{color:var(--muted);font-size:.9rem}
+.duty-me-memo,.duty-me-state{margin:0}
+.duty-me-item>.btn{margin:var(--s1) 0 0}
+.duty-nav{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);margin:var(--s2) 0}
+.duty-nav>.btn{width:auto;flex:none;margin:0}
+.duty-day{margin-top:var(--s4)}
+.duty-day-head{display:flex;justify-content:space-between;align-items:center;gap:var(--s2)}
+.duty-day-head>h2{display:flex;align-items:center;gap:var(--s2);margin:0 0 var(--s1)}
+.duty-empty{margin:0;font-size:.9rem}
+.duty-row{display:flex;justify-content:space-between;align-items:center;gap:var(--s3);padding:var(--s3) var(--s4)}
+.duty-row-main{display:flex;flex-direction:column;gap:4px;min-width:0}
+.duty-badges{display:flex;flex-wrap:wrap;gap:var(--s1)}
+.duty-badges:empty{display:none}
+.duty-row>.btn.duty-cancel{width:auto;flex:none;margin:0}
+.duty-who{max-height:240px;overflow:auto;gap:0;border:1px solid var(--line-ctl);border-radius:var(--r-md);padding:var(--s2)}
+.duty-pick{display:flex;gap:10px;align-items:center;min-height:44px}
 /* 인쇄·PDF 저장에는 인사 화면을 내보내지 않는다(급여 유출 경로 차단, 설계 D13) */
 @media print{.hr-root,.hr-overlay{display:none !important}}
