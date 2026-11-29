@@ -161,6 +161,8 @@ function tabbedHome(view, profile, tabs) {
     if (profile.role === "supervisor" || profile.role === "manager") extra.push(["chkb", t("점검 현황"), (pane) => renderChecklistAdmin(pane, null, { master: false, itemsView: false })]);
     tabs = [...extra, ...tabs];
   }
+  // 당번 관리: 매니저·중간관리자는 내 담당 직원의 당번을 지정한다(권한은 서버가 정함)
+  if (profile.role === "manager" || profile.role === "supervisor") tabs = [...tabs, ["duty", t("당번"), (pane) => import("./screens/duty.js").then((m) => m.renderDuty(pane, {})).catch((e) => pane.replaceChildren(h("p", { class: "err", style: "padding:16px" }, t("화면을 불러오지 못했어요: {msg}", { msg: t(e.message) }))))]];
   // 말로 업무지시(AI): 매니저·중간관리자는 내 담당 직원에게만(서버가 정함)
   if (profile.role === "manager" || profile.role === "supervisor") tabs = [...tabs, ["ai", t("AI지시"), (pane) => import("./screens/ai-task.js").then((m) => m.renderAiTask(pane, {})).catch((e) => pane.replaceChildren(h("p", { class: "err", style: "padding:16px" }, t("화면을 불러오지 못했어요: {msg}", { msg: t(e.message) }))))]];
   tabs = [...tabs, ["lib", t("자료"), renderLibrary], ["sg", t("건의"), renderSuggest]]; // 자료함(서식·파일), 건의함: 모든 직원
@@ -196,7 +198,10 @@ function tabbedHome(view, profile, tabs) {
   const nt = h("div", { id: "notices" });
   // 내 보건증(4단계): 공지 바로 아래·탭 줄 위. 보건증이 필요한 직원에게만 그려지고 그 밖에는 비어 있다(높이 0). 문제가 있어도 다른 화면에는 영향이 없다
   const hrc = h("div", { id: "my-health" });
-  view.append(nt, hrc, bar, body);
+  // 내 당번: 그 아래·탭 줄 위. 보여 줄 당번이 없거나 서버에 당번 기능이 없으면 비어 있다(높이 0)
+  const dty = h("div", { id: "my-duty" });
+  view.append(nt, hrc, dty, bar, body);
+  import("./screens/duty-me.js").then((m) => m.mountMyDuty(dty, profile)).catch(() => { /* 조용히 */ });
   import("./screens/notices.js").then((m) => m.mountNotices(nt, profile)).catch((e) => console.warn("[공지] 화면을 불러오지 못했어요:", e?.message));
   import("./screens/hr-me.js").then((m) => m.mountMyHealth(hrc, profile)).catch(() => { /* 조용히 */ });
   show();

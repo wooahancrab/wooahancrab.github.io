@@ -4,6 +4,7 @@ import { summarize, defaultData } from "./report.js";
 import { todayKST, addDays, dow } from "./kst.js";
 import { attDemo } from "./att-demo.js";
 import { claimsDemo } from "./claims-demo.js";
+import { makeDutyDemo } from "./duty-demo.js";
 import { t } from "./i18n.js";
 
 export const isDemo = !(SUPABASE_URL && SUPABASE_ANON_KEY);
@@ -413,6 +414,8 @@ const demo = {
   pushEnabled() { return !!LS.get("woo_demo_push", false); },
   ...attDemo,
   ...claimsDemo,
+  // 당번 알림(데모): 이 기기 localStorage. 안전 되묻기는 업무지시 데모와 같은 흉내를 쓴다
+  ...makeDutyDemo({ role: () => LS.get("woo_demo_session", {}).role, people: demoPeople, findSafety: tkSafeFind }),
   async stRecv() { return LS.get("woo_demo_recv", []); },
   async stDeps() { return LS.get("woo_demo_deps", []); },
   async recon18Deps() { return LS.get("woo_demo_deps", []); },
@@ -728,6 +731,18 @@ const remote = {
   chkItems() { return this.fn("checklist", { action: "items" }); },
   chkSave(f) { return this.fn("checklist", { action: "save_item", ...f }); },
   chkSeed(replace) { return this.fn("checklist", { action: "seed_defaults", replace: replace === true }); },
+
+  /* 당번 알림 (서버 함수 duty) */
+  dutyMine() { return this.fn("duty", { action: "mine" }); },
+  dutyAck(id) { return this.fn("duty", { action: "ack", id }); },
+  dutyDone(id) { return this.fn("duty", { action: "done", id }); },
+  dutyTypes(storeId) { return this.fn("duty", { action: "types", ...(storeId ? { store_id: storeId } : {}) }); },
+  // 안전 낱말이 걸리면 {ok:false, code:"safety_suspect", words} 가 그대로 돌아온다(tkCreate 와 같은 약속). ask:true 는 항상 붙는다
+  dutySaveType(f) { return this.fn("duty", { action: "save_type", ...f, ask: true }); },
+  dutyPeople(storeId) { return this.fn("duty", { action: "people", ...(storeId ? { store_id: storeId } : {}) }); },
+  dutyAssign(f) { return this.fn("duty", { action: "assign", ...f }); },
+  dutyUnassign(id) { return this.fn("duty", { action: "unassign", id }); },
+  dutyBoard(from, to, storeId) { return this.fn("duty", { action: "board", from, to, ...(storeId ? { store_id: storeId } : {}) }); },
 
   /* 클레임 후속조치 */
   clList(scope) { return this.fn("claims", { action: "list", scope }); },

@@ -25,6 +25,7 @@ export async function renderCeo(root, profile) {
   let accountsOpen = false; // 전체 계정 관리 화면
   let sgOpen = false, sgNew = 0; // 건의함 화면(대표만)
   let tkOpen = false; // 전 직원 업무지시 화면
+  let dutyOpen = false; // 당번 관리 화면
   let pjNew = 0; // 프로젝트 안 읽은 글(내가 참여한 프로젝트)
   let tk = null; // 업무지시 현황 {today, open, done}
   let libOpen = false; // 서식·자료함 화면
@@ -69,7 +70,7 @@ export async function renderCeo(root, profile) {
     } catch (e) { err = e.message; }
     draw();
     // 프로젝트 안 읽음 숫자는 따로(느려도 첫 화면을 막지 않는다)
-    import("./projects.js").then((m) => m.pjSummary()).then((s) => { if (s.newPosts !== pjNew) { pjNew = s.newPosts; if (sel === "all" && !pjOpen && !aiOpen && !libOpen && !wkOpen && !tkOpen && !sgOpen && !glOpen && !hrOpen && !accountsOpen) draw(); } }).catch(() => {});
+    import("./projects.js").then((m) => m.pjSummary()).then((s) => { if (s.newPosts !== pjNew) { pjNew = s.newPosts; if (sel === "all" && !pjOpen && !aiOpen && !libOpen && !wkOpen && !tkOpen && !dutyOpen && !sgOpen && !glOpen && !hrOpen && !accountsOpen) draw(); } }).catch(() => {});
   }
 
   function choose(id) {
@@ -201,6 +202,7 @@ export async function renderCeo(root, profile) {
       h("button", { class: "btn primary", style: "width:100%;margin-top:20px", onclick: () => { aiOpen = true; draw(); } }, t("🗣 말로 업무지시 (AI)")),
       h("div", { class: "rowlist", style: "margin:8px 0" },
         h("button", { class: "item", onclick: () => { tkOpen = true; draw(); } }, t("📌 업무지시 (전 직원)"), h("span", { class: "chev", "aria-hidden": "true" })),
+        h("button", { class: "item", onclick: () => { dutyOpen = true; draw(); } }, "🧹 " + tx("당번", "당번"), h("span", { class: "chev", "aria-hidden": "true" })),
         h("button", { class: "item", onclick: () => { libOpen = true; draw(); } }, t("📁 서식·자료함"), h("span", { class: "chev", "aria-hidden": "true" })),
         h("button", { class: "item", onclick: () => { pjOpen = true; draw(); } }, "📂 " + t("프로젝트"), h("span", { class: "chev", "aria-hidden": "true" }))),
       h("div", { class: "list sec" }, ov.stores.map(card)),
@@ -240,6 +242,14 @@ export async function renderCeo(root, profile) {
   function tkView() {
     const holder = h("div");
     renderTasksAdmin(holder, () => { tkOpen = false; draw(); }, { all: true });
+    return holder;
+  }
+
+  function dutyView() {
+    const holder = h("div");
+    api.setStore(null);
+    import("./duty.js").then((m) => m.renderDuty(holder, { onBack: () => { dutyOpen = false; draw(); } }))
+      .catch((e) => holder.replaceChildren(h("p", { class: "err", style: "padding:16px" }, t("화면을 불러오지 못했어요: {msg}", { msg: errText(e.message) }))));
     return holder;
   }
 
@@ -290,7 +300,7 @@ export async function renderCeo(root, profile) {
   let boardY = 0, wasSub = false, wasSel = sel;
   function draw() {
     let y = scrollY;
-    const sub = sel === "all" && (pjOpen || aiOpen || libOpen || wkOpen || tkOpen || sgOpen || glOpen || hrOpen || accountsOpen);
+    const sub = sel === "all" && (pjOpen || aiOpen || libOpen || wkOpen || tkOpen || dutyOpen || sgOpen || glOpen || hrOpen || accountsOpen);
     if (sub && !wasSub && wasSel === "all") { boardY = y; y = 0; } // 새 화면은 맨 위에서 시작(예전에는 그리는 도중 짧아졌다 늘어나며 저절로 맨 위가 됐다)
     else if (!sub && wasSub && sel === "all" && wasSel === "all") y = boardY;
     wasSub = sub; wasSel = sel;
@@ -300,7 +310,7 @@ export async function renderCeo(root, profile) {
       pjOpen && sel === "all" ? pjView()
         : err ? h("div", { class: "page" }, h("p", { class: "err" }, t("불러오기 실패: {msg}", { msg: errText(err) })), h("button", { class: "btn ghost", onclick: load }, t("다시 시도")))
         : !ov ? h("div", { class: "page" }, h("p", { class: "muted" }, t("불러오는 중…")))
-        : sel === "all" ? (aiOpen ? aiView() : pjOpen ? pjView() : libOpen ? libView() : wkOpen ? wkView() : tkOpen ? tkView() : sgOpen ? sgView() : glOpen ? glView() : hrOpen ? hrView() : accountsOpen ? accountsView() : h("div", { class: "page" }, noticeHost, myHealthHost, allView())) : storeView());
+        : sel === "all" ? (aiOpen ? aiView() : pjOpen ? pjView() : libOpen ? libView() : wkOpen ? wkView() : tkOpen ? tkView() : dutyOpen ? dutyView() : sgOpen ? sgView() : glOpen ? glView() : hrOpen ? hrView() : accountsOpen ? accountsView() : h("div", { class: "page" }, noticeHost, myHealthHost, allView())) : storeView());
     scrollTo(0, y);
   }
 

@@ -106,6 +106,7 @@ export async function renderOwner(root, ctx, opts = {}) {
   let showCl = false;
   let showChk = false;
   let showTk = false;
+  let showDuty = false; // 당번 관리(이 사업장)
   let clOpen = null;
   let users = [];
   let usersMsg = "";
@@ -137,10 +138,10 @@ export async function renderOwner(root, ctx, opts = {}) {
   }
 
   // 하위 화면(출퇴근·매출·클레임 등)을 보는 중인가: 늦게 끝난 불러오기가 그 화면을 다시 그려 지우지 않게 한다
-  const inSub = () => showTk || showChk || showCl || showSales || showWork || showShip || showSettle || showRecon || showAtt;
+  const inSub = () => showDuty || showTk || showChk || showCl || showSales || showWork || showShip || showSettle || showRecon || showAtt;
   // 지금 그리는 화면 이름(draw 의 분기 순서와 같다). 같은 화면을 다시 그릴 때는 보던 자리를 그대로 두고,
   // 다른 화면으로 가면 맨 위에서, 목록(main)으로 돌아오면 떠나기 전 자리에서 시작한다
-  const viewName = () => showTk ? "tk" : showChk ? "chk" : showCl ? "cl" : showSales ? "sales" : showWork ? "work" : showShip ? "ship" : showSettle ? "settle" : showRecon && canFinance ? "recon" : showAtt ? "att" : showAccounts ? "accounts" : detail ? "detail" : "main";
+  const viewName = () => showDuty ? "duty" : showTk ? "tk" : showChk ? "chk" : showCl ? "cl" : showSales ? "sales" : showWork ? "work" : showShip ? "ship" : showSettle ? "settle" : showRecon && canFinance ? "recon" : showAtt ? "att" : showAccounts ? "accounts" : detail ? "detail" : "main";
   let lastView = "main", mainY = 0;
 
   const draw = () => {
@@ -148,6 +149,14 @@ export async function renderOwner(root, ctx, opts = {}) {
     const now = viewName(), prev = lastView;
     if (now !== prev && prev === "main") mainY = y;
     lastView = now;
+    if (showDuty) {
+      const holder = h("div");
+      root.replaceChildren(holder);
+      import("./duty.js").then((m) => m.renderDuty(holder, { onBack: () => { showDuty = false; draw(); }, store: opts.store }))
+        .catch((e) => holder.replaceChildren(h("div", { class: "page" }, h("button", { class: "linkbtn back", onclick: () => { showDuty = false; draw(); } }, t("← 목록")), h("p", { class: "err" }, t("화면을 불러오지 못했어요: {msg}", { msg: errText(e.message) })))));
+      scrollTo(0, 0);
+      return;
+    }
     if (showTk) {
       const holder = h("div");
       root.replaceChildren(holder);
@@ -393,6 +402,7 @@ export async function renderOwner(root, ctx, opts = {}) {
         opts.store?.kind === "hq" && h("button", { class: "btn ghost slim", onclick: () => { showTk = true; draw(); } }, t("📌 업무지시")),
         opts.store?.kind === "ck" && h("button", { class: "btn ghost slim", onclick: () => { showChk = true; draw(); } }, "📋 " + t("점검")),
         h("button", { class: "btn ghost slim", onclick: () => { showAtt = true; draw(); } }, "🕘 " + t("출퇴근")),
+        opts.store && h("button", { class: "btn ghost slim", onclick: () => { showDuty = true; draw(); } }, "🧹 " + tx("당번", "당번")),
         ["fnb", "gejang"].includes(opts.store?.app_key) && h("button", { class: "btn ghost slim", onclick: () => { showSales = true; draw(); } }, t("📊 매출·지출")),
         ["fnb", "gejang"].includes(opts.store?.app_key) && h("button", { class: "btn ghost slim", onclick: () => { showSettle = true; draw(); } }, t("💰 통장·수금")),
         canFinance && ["fnb", "gejang"].includes(opts.store?.app_key) && h("button", { class: "btn ghost slim", onclick: () => { showRecon = true; draw(); } }, t("🧮 매출-입금 대조")),
