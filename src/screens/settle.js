@@ -5,7 +5,7 @@ import { t, tx } from "../lib/i18n.js";
 import { todayKST, addDays } from "../lib/kst.js";
 import { parseBankStatement } from "../lib/bank.js";
 import { parseInvoices } from "../lib/invoice-match.js";
-import { SOURCES, won, partyName, reconcile, summarize, parseBank, parseInvoice, parseSettle, parseDolsoe, parseGrip, dunText, toDate, naverFileKind, parseNaverOriginals, compareSaved, talkFileKind, parseTalkOriginals, staleEstimates } from "../lib/settle.js";
+import { SOURCES, won, partyName, reconcile, summarize, parseBank, parseInvoice, parseSettle, parseDolsoe, parseGrip, dunText, toDate, naverFileKind, naverSalesAmount, parseNaverOriginals, compareSaved, talkFileKind, parseTalkOriginals, staleEstimates } from "../lib/settle.js";
 
 const XLSX_URL = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
 let xlsxP;
@@ -96,6 +96,7 @@ export async function renderSettle(root, onBack) {
     document.body.append(inp); inp.click(); setTimeout(() => inp.remove(), 60000);
   };
   const upNaver = pickSheets(readNaver), upTalk = pickSheets(readTalk);
+  const hasSettleRows = (rows) => { try { return parseSettle(rows, "naver").length > 0; } catch { return false; } }; // 예전 방식으로 올릴 줄이 있는지(저장하지 않음)
   // 확인창에서 저장을 누르면 새 건·추정 건을 저장한다. stale(지울 예전 추정 건)은 확인창에 적은 것만 지운다.
   async function confirmAndSave(source, title, body, items, stale = []) {
     const fresh = items.filter((x) => x.state === "new" || x.state === "update");
@@ -110,7 +111,8 @@ export async function renderSettle(root, onBack) {
     const kinds = sheets.map(naverFileKind);
     const names = { a: "건별 정산내역", b: "혜택정산 상세내역" }; // 네이버에서 받는 파일 이름은 한국어 그대로
     if (sheets.length === 1) {
-      if (!kinds[0]) return saveSettle(sheets[0], "naver");
+      // "정산예정금액" 건별 표 1개는 아직 정산 전인 줄이 있으면 예전 방식(추정)으로 올린다
+      if (!kinds[0] || (naverSalesAmount(sheets[0]) === "정산예정금액" && hasSettleRows(sheets[0]))) return saveSettle(sheets[0], "naver");
       throw new Error(kinds[0] === "sales" ? t("'{b}' 파일도 함께 골라 주세요. 건별 파일만으로는 혜택 공제가 빠져 입금액과 달라요", names) : t("'{a}' 파일도 함께 골라 주세요", names));
     }
     const s = kinds.indexOf("sales"), b = kinds.indexOf("benefit");
