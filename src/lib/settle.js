@@ -230,10 +230,11 @@ export function parseSettle(rows, source) {
 // 판매 정산이 없는 날의 공제는 다음 정산일에서 뺀다. 설명되지 않는 것과 뺀 줄은 버리지 않고 결과에 담는다.
 // 필요한 열만 읽는다(구매자·상품 이름은 읽지 않는다). 혜택 줄은 내용이 똑같아도 각각 실제 공제라서 합치지 않는다.
 const NAVER_COLS = {
-  sales: ["상품주문번호", "정산예정일", "정산예정입금액"],
+  sales: ["상품주문번호", "정산예정일"], // 금액 열은 NAVER_SALES_AMOUNT 중 하나
   benefit: ["정산완료일", "혜택구분", "금액"],
 };
-const SALES_PARTS = ["정산기준금액", "Npay 수수료", "매출 연동 수수료 합계", "무이자할부 수수료", "혜택금액"]; // 다 더하면 정산예정입금액
+const NAVER_SALES_AMOUNT = ["정산예정입금액", "정산예정금액"]; // 내려받는 양식에 따라 이름이 다르다(둘 다 수수료를 뺀 금액)
+const SALES_PARTS = ["정산기준금액", "Npay 수수료", "매출 연동 수수료 합계", "무이자할부 수수료", "혜택금액"]; // 다 더하면 위 금액
 
 // 열 이름이 모두 그대로 있는 줄을 머리글로 본다(부분 일치는 쓰지 않는다)
 function namedHeader(rows, names) {
@@ -244,9 +245,15 @@ function namedHeader(rows, names) {
   return null;
 }
 
+/** 건별 정산내역의 금액 열 이름. 건별 정산내역이 아니면 null */
+export function naverSalesAmount(rows) {
+  return NAVER_SALES_AMOUNT.find((name) => namedHeader(rows, [...NAVER_COLS.sales, name])) ?? null;
+}
+
 /** 시트가 어느 원본인지: "sales"(건별 정산내역) | "benefit"(혜택정산 상세내역) | null */
 export function naverFileKind(rows) {
-  return Object.keys(NAVER_COLS).find((k) => namedHeader(rows, NAVER_COLS[k])) ?? null;
+  if (naverSalesAmount(rows)) return "sales";
+  return namedHeader(rows, NAVER_COLS.benefit) ? "benefit" : null;
 }
 
 // 날짜와 금액을 읽을 수 있는 줄만 거래로 센다. 뺀 줄은 이유별로 건수를 모은다(파일 아래 합계 줄 포함).
@@ -274,7 +281,9 @@ function readOriginalRows(rows, kind, need, dateName, amountOf) {
 // 그 전에서 넘어온 공제가 빠져도 파일만으로는 알 수 없기 때문이다. "추정"은 다음에 올리는 파일로 고쳐진다.
 export function parseNaverOriginals(salesRows, benefitRows, deposits = []) {
   const column = (name) => (r, hd) => num(r[hd.col(name)]);
-  const sales = readOriginalRows(salesRows, "sales", NAVER_COLS.sales, "정산예정일", column("정산예정입금액"));
+  const amountName = naverSalesAmount(salesRows);
+  if (!amountName) throw new Error(t("'{a}' 파일에 읽을 수 있는 줄이 없어요", { a: "건별 정산내역" }));
+  const sales = readOriginalRows(salesRows, "sales", [...NAVER_COLS.sales, amountName], "정산예정일", column(amountName));
   const benefit = readOriginalRows(benefitRows, "benefit", NAVER_COLS.benefit, "정산완료일", column("금액"));
   if (!sales.ok.length) throw new Error(t("'{a}' 파일에 읽을 수 있는 줄이 없어요", { a: "건별 정산내역" }));
 
