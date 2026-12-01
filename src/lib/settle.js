@@ -6,7 +6,7 @@ import { t, tx, fmtNum } from "./i18n.js";
 
 // SOURCES 의 label 은 거래처 이름으로 DB 에 저장되는 값이라 한국어 그대로 둔다. 화면에 보일 때는 partyName() 을 거친다.
 export const SOURCES = {
-  naver: { label: "네이버 스토어", alias: ["네이버", "NAVER", "naver", "네이버페이"], grace: 3 },
+  naver: { label: "네이버 스토어", alias: ["네이버", "NAVER", "naver", "네이버페이", "스마트스토어정"], grace: 3 }, // "스마트스토어정"은 은행 적요에서 잘린 글자
   talkdeal: { label: "톡딜", alias: ["카카오", "KAKAO", "kakao", "톡딜", "카카오페이"], grace: 3 },
   coupang: { label: "쿠팡", alias: ["쿠팡", "COUPANG", "coupang"], grace: 3 },
   invoice: { label: "세금계산서", alias: [], grace: 5 },
