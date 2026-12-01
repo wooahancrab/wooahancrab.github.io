@@ -250,13 +250,13 @@ export function naverFileKind(rows) {
 }
 
 // 날짜와 금액을 읽을 수 있는 줄만 거래로 센다. 뺀 줄은 이유별로 건수를 모은다(파일 아래 합계 줄 포함).
-function readNaverRows(rows, kind, dateName, amountName) {
-  const hd = namedHeader(rows, NAVER_COLS[kind]);
-  const iDate = hd.col(dateName), iAmount = hd.col(amountName);
+function readOriginalRows(rows, kind, need, dateName, amountOf) {
+  const hd = namedHeader(rows, need);
+  const iDate = hd.col(dateName);
   const ok = [], bad = [];
   for (const r of rows.slice(hd.row + 1)) {
     if (!(r ?? []).some((c) => String(c ?? "").trim())) continue;
-    const date = toDate(r[iDate]), amount = num(r[iAmount]);
+    const date = toDate(r[iDate]), amount = amountOf(r, hd);
     if (date && Number.isFinite(amount)) ok.push({ date, amount, r });
     else bad.push(amount);
   }
@@ -270,9 +270,12 @@ function readNaverRows(rows, kind, dateName, amountName) {
   return { hd, ok, skipped: [...skipped.values()] };
 }
 
-export function parseNaverOriginals(salesRows, benefitRows) {
-  const sales = readNaverRows(salesRows, "sales", "정산예정일", "정산예정입금액");
-  const benefit = readNaverRows(benefitRows, "benefit", "정산완료일", "금액");
+// 원본으로 계산한 날짜별 금액은 통장에서 원 단위까지 확인된 것만 "확정"으로 둔다. 파일을 중간 날짜부터 받으면
+// 그 전에서 넘어온 공제가 빠져도 파일만으로는 알 수 없기 때문이다. "추정"은 다음에 올리는 파일로 고쳐진다.
+export function parseNaverOriginals(salesRows, benefitRows, deposits = []) {
+  const column = (name) => (r, hd) => num(r[hd.col(name)]);
+  const sales = readOriginalRows(salesRows, "sales", NAVER_COLS.sales, "정산예정일", column("정산예정입금액"));
+  const benefit = readOriginalRows(benefitRows, "benefit", NAVER_COLS.benefit, "정산완료일", column("금액"));
   if (!sales.ok.length) throw new Error(t("'{a}' 파일에 읽을 수 있는 줄이 없어요", { a: "건별 정산내역" }));
 
   const parts = SALES_PARTS.map((n) => sales.hd.col(n)), iState = sales.hd.col("정산상태");
@@ -303,20 +306,16 @@ export function parseNaverOriginals(salesRows, benefitRows) {
     if (day.date !== x.date) day.carried += x.amount;
   }
 
-  // 혜택 파일이 "직전 정산일 ~ 그날"을 덮는다는 근거가 없으면 공제가 빠졌을 수 있어 "추정"으로 둔다(추정은 다음에 올리는 파일로 고쳐진다)
-  const covered = benefit.ok.map((x) => x.date).sort();
-  const records = [], blocked = [];
-  let uncovered = 0;
-  for (const [i, d] of days.entries()) {
+  const records = [], blocked = [], matched = new Set(), used = new Set();
+  for (const d of days) {
     d.amount = d.sales + d.deduct;
     if (!(d.amount > 0)) { blocked.push(d); continue; } // 남은 공제를 네이버가 어떻게 처리하는지 몰라 짐작하지 않는다
-    const from = i ? days[i - 1].date : first;
-    const outside = !covered.length || covered[0] > from || covered.at(-1) < d.date;
-    if (outside) uncovered++;
-    d.estimated = outside || (d.date === first && before.n > 0);
+    const dep = depositAfter(deposits, "naver", d.date, d.amount, used);
+    if (dep) { used.add(dep); matched.add(d.date); }
+    d.estimated = !dep;
     records.push({ source: "naver", counterparty: SOURCES.naver.label, expected_date: d.date, amount: d.amount, ref: `naver:${d.date}`, estimated: d.estimated, note: `${d.n}건 합계${d.deductN ? `, 혜택 공제 ${wonKo(d.deduct)} 반영` : ""}${d.estimated ? " (추정)" : ""}` });
   }
-  return { days, records, blocked, before, pending, uncovered, mismatch, otherState, positive, skipped: [...sales.skipped, ...benefit.skipped], salesCount: sales.ok.length, benefitCount: benefit.ok.length };
+  return { days, records, blocked, matched, before, pending, mismatch, otherState, positive, skipped: [...sales.skipped, ...benefit.skipped], salesCount: sales.ok.length, benefitCount: benefit.ok.length };
 }
 
 /**
@@ -334,11 +333,113 @@ export function compareSaved(records, saved) {
   });
 }
 
-/** 통장에서 금액이 정확히 맞는 네이버 입금을 찾은 날짜들(저장 전 확인용) */
-export function exactDepositDates(records, deposits) {
-  const mine = deposits.filter((d) => has(d.memo ?? "", SOURCES.naver.alias)).map((d, i) => ({ ...d, id: i })); // 대조는 id 로 입금을 구분한다
-  const rows = reconcile(records.map((r, i) => ({ ...r, id: i })), mine).rows;
-  return new Set(rows.filter((r) => r.deposits.length && r.diff === 0).map((r) => r.expected_date));
+const PAY_WITHIN = 7; // 정산 예정일부터 며칠 안의 입금을 그 지급분으로 본다
+
+// 그 날짜부터 일주일 안에 금액이 정확히 같고 적요에 판매처 단서가 있는 입금
+function depositAfter(deposits, source, date, amount, used) {
+  const last = addDays(date, PAY_WITHIN);
+  return deposits.find((d) => !used.has(d) && d.amount === amount && d.date >= date && d.date <= last && has(d.memo ?? "", SOURCES[source].alias));
+}
+
+/* ---------------- 톡딜 원본 2개: 구매결정상세 + 기타정산/공제 ---------------- */
+// 2026년 10월 원본으로 확인한 규칙: 하루 지급 = 그날(정산확정예정일) "판매정산금액" 합 + 그날 기타정산(+) − 기타공제(−).
+// 판매 정산이 없는 날의 공제와, 공제가 더 커서 생긴 마이너스는 다음 정산일로 넘어간다. 입금은 보통 다음 영업일.
+// 필요한 열만 읽는다(구매자 정보·메모는 읽지 않는다).
+const TALK_COLS = {
+  sales: ["주문번호", "정산확정예정일", "정산기준금액", "판매정산금액"],
+  deduct: ["정산확정예정일", "정산금액(+)", "공제금액(-)"],
+};
+const TALK_PARTS = [["정산기준금액", 1], ["선불배송비", 1], ["반품배송비", 1], ["수수료합계", -1]]; // 이렇게 더하고 빼면 판매정산금액
+
+/** 시트가 어느 원본인지: "sales"(구매결정상세) | "deduct"(기타정산/공제) | null(대금지급현황 등은 예전 방식) */
+export function talkFileKind(rows) {
+  if (namedHeader(rows, ["최종정산금액"])) return null;
+  return Object.keys(TALK_COLS).find((k) => namedHeader(rows, TALK_COLS[k])) ?? null;
+}
+
+export function parseTalkOriginals(salesRows, deductRows, deposits = []) {
+  const sales = readOriginalRows(salesRows, "sales", TALK_COLS.sales, "정산확정예정일", (r, hd) => num(r[hd.col("판매정산금액")]));
+  const other = readOriginalRows(deductRows, "deduct", TALK_COLS.deduct, "정산확정예정일", (r, hd) => {
+    const [plus, minus] = ["정산금액(+)", "공제금액(-)"].map((n) => r[hd.col(n)]);
+    const blank = (v) => String(v ?? "").trim() === "";
+    return blank(plus) && blank(minus) ? NaN : (blank(plus) ? 0 : num(plus)) - (blank(minus) ? 0 : num(minus));
+  });
+  if (!sales.ok.length) throw new Error(t("'{a}' 파일에 읽을 수 있는 줄이 없어요", { a: "구매결정상세" }));
+
+  const unconfirmed = new Set(); // "확정후"가 아닌 줄이 있는 날짜
+  const noteState = (hd, x) => { const i = hd.col("정산확정상태"); const s = i < 0 ? "" : String(x.r[i] ?? "").trim(); if (s && s !== "확정후") unconfirmed.add(x.date); };
+  const parts = TALK_PARTS.map(([n, sign]) => [sales.hd.col(n), sign]);
+  const mismatch = { n: 0, sum: 0 };
+  const byDate = new Map();
+  for (const x of sales.ok) {
+    const d = byDate.get(x.date) ?? byDate.set(x.date, { date: x.date, n: 0, sales: 0 }).get(x.date);
+    d.n++; d.sales += x.amount;
+    if (parts.every(([i]) => i >= 0)) {
+      const gap = x.amount - parts.reduce((s, [i, sign]) => s + sign * (num(x.r[i]) || 0), 0);
+      if (Math.abs(gap) >= 0.5) { mismatch.n++; mismatch.sum += gap; }
+    }
+    noteState(sales.hd, x);
+  }
+  const extra = new Map(); // 날짜별 기타정산(+) − 기타공제(−)
+  let positive = 0;
+  for (const x of other.ok) {
+    if (x.amount > 0) positive++;
+    const o = extra.get(x.date) ?? extra.set(x.date, { n: 0, sum: 0 }).get(x.date);
+    o.n++; o.sum += x.amount;
+    noteState(other.hd, x);
+  }
+
+  const first = [...byDate.keys()].sort()[0];
+  const earlier = [...extra.keys()].filter((d) => d < first).sort();
+  const dates = [...new Set([...byDate.keys(), ...[...extra.keys()].filter((d) => d >= first)])].sort();
+  // opening: 첫 정산일 앞에서 넘어온 금액. 돌려주는 days 는 판매 정산이 있는 날, leftover 는 끝까지 못 뺀 금액
+  const walk = (opening) => {
+    let balance = opening;
+    const days = [];
+    for (const date of dates) {
+      const day = byDate.get(date), o = extra.get(date)?.sum ?? 0;
+      if (!day) { balance += o; continue; }
+      const deduct = balance + o, amount = day.sales + deduct;
+      days.push({ ...day, deduct, carried: balance, amount });
+      balance = amount > 0 ? 0 : amount;
+    }
+    return { days, leftover: balance };
+  };
+
+  // 첫 정산일 앞의 공제는 어디까지 빼야 하는지 파일만으로 알 수 없다. "안 뺌"과 "가까운 날부터 차례로 더 뺌" 가운데
+  // 첫 지급액이 통장 입금과 정확히 맞는 것이 하나뿐일 때만 그대로 하고, 아니면 빼지 않는다.
+  const tail = (k) => earlier.slice(earlier.length - k).reduce((a, d) => ({ n: a.n + extra.get(d).n, sum: a.sum + extra.get(d).sum }), { n: 0, sum: 0 });
+  const proven = new Map();
+  for (let k = 0; k <= earlier.length; k++) {
+    const c = tail(k), pay = walk(c.sum).days.find((d) => d.amount > 0);
+    if (pay && !proven.has(c.sum) && depositAfter(deposits, "talkdeal", pay.date, pay.amount, new Set())) proven.set(c.sum, c);
+  }
+  const verified = proven.size === 1;
+  const opening = verified ? [...proven.values()][0] : { n: 0, sum: 0 };
+  const all = tail(earlier.length);
+  const before = { n: all.n, sum: all.sum, appliedN: opening.n, appliedSum: opening.sum, verified };
+
+  const { days, leftover } = walk(opening.sum);
+  const records = [], noPay = [], matched = new Set(), used = new Set();
+  for (const d of days) {
+    if (!(d.amount > 0)) { noPay.push({ ...d }); continue; }
+    const dep = depositAfter(deposits, "talkdeal", d.date, d.amount, used);
+    if (dep) { used.add(dep); matched.add(d.date); }
+    d.estimated = !dep; // 통장에서 확인된 금액만 확정
+    records.push({ source: "talkdeal", counterparty: SOURCES.talkdeal.label, expected_date: d.date, amount: d.amount, ref: `talkdeal:${d.date}`, estimated: d.estimated, note: `${d.n}건 합계${d.deduct ? `, 기타정산·공제 ${wonKo(d.deduct)} 반영` : ""}${d.estimated ? " (추정)" : ""}` });
+  }
+  // 입금 없이 넘긴 날: 넘긴 금액까지 반영한 다음 지급이 통장과 맞아야 "확인됨"
+  for (const d of noPay) {
+    const next = records.find((r) => r.expected_date > d.date);
+    d.settled = !!next && matched.has(next.expected_date);
+  }
+  return { days, records, noPay, matched, before, leftover, unconfirmed: unconfirmed.size, mismatch, positive, skipped: [...sales.skipped, ...other.skipped], salesCount: sales.ok.length, deductCount: other.ok.length };
+}
+
+/** 입금 없이 넘긴 날에 남아 있는 "추정" 건(구매결정상세만 올려 생긴 것). 넘긴 금액이 통장으로 확인된 날만 지울 대상이다. */
+export function staleEstimates(res, saved) {
+  const refs = new Set(res.noPay.filter((d) => d.settled).map((d) => `talkdeal:${d.date}`));
+  return saved.filter((r) => r.source === "talkdeal" && r.estimated && !r.closed && refs.has(r.ref));
 }
 
 // 돌쇠네 정산서(공급사 정산서) → 받을 돈 1건. 입금일 규칙이 파일에 없어서 입금 예정일은 기간 끝 + payDays 일로 둔다.
