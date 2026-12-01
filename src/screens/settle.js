@@ -1,11 +1,11 @@
 // 수금 대조 화면(대표 전용): 받을 돈 vs 통장 입금을 매일 확인하고 빠진 곳을 독촉한다.
 import { api } from "../lib/api.js";
-import { h, toast, copyText, confirmDialog } from "../lib/ui.js";
+import { h, toast, copyText, confirmDialog, modal } from "../lib/ui.js";
 import { t, tx } from "../lib/i18n.js";
 import { todayKST, addDays } from "../lib/kst.js";
 import { parseBankStatement } from "../lib/bank.js";
 import { parseInvoices } from "../lib/invoice-match.js";
-import { SOURCES, won, partyName, reconcile, summarize, parseBank, parseInvoice, parseSettle, parseDolsoe, parseGrip, dunText, toDate } from "../lib/settle.js";
+import { SOURCES, won, partyName, reconcile, summarize, parseBank, parseInvoice, parseSettle, parseDolsoe, parseGrip, dunText, toDate, naverFileKind, parseNaverOriginals, compareSaved, exactDepositDates } from "../lib/settle.js";
 
 const XLSX_URL = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
 let xlsxP;
@@ -79,11 +79,69 @@ export async function renderSettle(root, onBack) {
     };
     document.body.append(inp); inp.click(); setTimeout(() => inp.remove(), 60000);
   };
-  const upSettle = (source) => pickFile(".xlsx,.xls,.csv", async (rows) => {
+  const toastSettle = (source, n, m) => toast(t("{src} 정산 {n}일치 중 새로 {m}건 반영했어요", { src: partyName(SOURCES[source].label), n, m }));
+  const saveSettle = async (rows, source) => {
     const list = parseSettle(rows, source);
-    const added = await api.stAddRecv(list);
-    toast(t("{src} 정산 {n}일치 중 새로 {m}건 반영했어요", { src: partyName(SOURCES[source].label), n: list.length, m: added }));
-  });
+    toastSettle(source, list.length, await api.stAddRecv(list));
+  };
+  const upSettle = (source) => pickFile(".xlsx,.xls,.csv", (rows) => saveSettle(rows, source));
+  // 네이버: 원본 2개(건별 정산내역 + 혜택정산 상세내역)를 함께 고르면 계산 결과를 보여 준 뒤 저장한다.
+  // 파일 1개(일별 정산 표 등)는 예전 방식 그대로.
+  const upNaver = () => {
+    const inp = h("input", { type: "file", accept: ".xlsx,.xls,.csv", multiple: true, style: "display:none" });
+    inp.onchange = async () => {
+      const fs = [...inp.files]; if (!fs.length) return;
+      busy = true; draw();
+      try { await readNaver(await Promise.all(fs.map(readSheet))); } catch (e) { toast(e.message, 7000); }
+      busy = false; await load();
+    };
+    document.body.append(inp); inp.click(); setTimeout(() => inp.remove(), 60000);
+  };
+  async function readNaver(sheets) {
+    const kinds = sheets.map(naverFileKind);
+    const names = { a: "건별 정산내역", b: "혜택정산 상세내역" }; // 네이버에서 받는 파일 이름은 한국어 그대로
+    if (sheets.length === 1) {
+      if (!kinds[0]) return saveSettle(sheets[0], "naver");
+      throw new Error(kinds[0] === "sales" ? t("'{b}' 파일도 함께 골라 주세요. 건별 파일만으로는 혜택 공제가 빠져 입금액과 달라요", names) : t("'{a}' 파일도 함께 골라 주세요", names));
+    }
+    const s = kinds.indexOf("sales"), b = kinds.indexOf("benefit");
+    if (sheets.length !== 2 || s < 0 || b < 0) throw new Error(t("'{a}' 파일 1개와 '{b}' 파일 1개를 함께 골라 주세요", names));
+    const res = parseNaverOriginals(sheets[s], sheets[b]);
+    const items = compareSaved(res.records, recv);
+    const fresh = items.filter((x) => x.state === "new" || x.state === "update");
+    const ok = await modal(t("네이버 입금 예정액 확인"), naverPreview(res, items, exactDepositDates(res.records, deps), names), fresh.length ? t("저장") : t("확인"), t("취소"));
+    if (!ok || !fresh.length) return;
+    toastSettle("naver", items.length, await api.stAddRecv(fresh.map(({ state, savedAmount, ...r }) => r)));
+  }
+  // 저장 전 확인창: 날짜별 금액과, 사람이 알아야 할 것(못 뺀 공제·계산이 안 맞는 줄·뺀 줄)
+  function naverPreview(res, items, matched, names) {
+    const stateText = (x) => ({ new: t("새로 저장"), update: t("추정 금액을 갱신"), same: t("이미 저장됨"), differs: t("저장된 {amt}과 달라 바꾸지 않아요", { amt: won(x.savedAmount) }) }[x.state]);
+    const warn = [
+      res.blocked.length && t("저장하지 않는 날(공제가 정산액 이상): {list}", { list: res.blocked.map((d) => `${d.date} (${won(d.amount)})`).join(", ") }),
+      res.pending.n && t("다음 정산일이 파일에 없어 아직 못 뺀 공제 {n}줄: {amt}", { n: res.pending.n, amt: won(res.pending.sum) }),
+      res.before.n && t("첫 정산일보다 앞선 공제 {n}줄({amt})은 빼지 않았어요. 첫 날짜는 추정으로 저장해요", { n: res.before.n, amt: won(res.before.sum) }),
+      res.uncovered && t("혜택 파일 기간이 모자랄 수 있는 {n}일은 추정으로 저장해요", { n: res.uncovered }),
+      res.mismatch.n && t("계산이 안 맞는 건별 줄 {n}개: 정산예정입금액과 차이 {amt}", { n: res.mismatch.n, amt: won(res.mismatch.sum) }),
+      res.otherState && t("정산상태가 '{s}'이 아닌 줄 {n}개도 합계에 넣었어요. 확인해 주세요", { s: "일반정산", n: res.otherState }),
+      res.positive && t("더해지는(+) 혜택 줄 {n}개도 합계에 넣었어요. 확인해 주세요", { n: res.positive }),
+    ].filter(Boolean);
+    const reason = { total: t("합계 줄"), nodate: t("날짜 없음"), noamount: t("금액을 못 읽음") };
+    return h("div", null,
+      h("p", null, h("b", null, t("{n}일 · 합계 {amt}", { n: items.length, amt: won(items.reduce((sum, x) => sum + x.amount, 0)) }))),
+      h("p", { class: "muted" }, t("건별 정산 {a}줄, 혜택 공제 {b}줄을 읽었어요", { a: res.salesCount, b: res.benefitCount })),
+      h("p", { class: "muted" }, t("통장에서 같은 금액의 네이버 입금을 찾은 날: {a} / {b}일", { a: matched.size, b: items.length })),
+      warn.length > 0 && h("div", { class: "banner" }, h("ul", { style: "margin:0" }, warn.map((w) => h("li", null, w)))),
+      items.map((x) => {
+        const d = res.days.find((y) => y.date === x.expected_date);
+        return h("div", { class: "lrow" },
+          h("span", null, h("b", null, x.expected_date), ` ${stateText(x)}${x.estimated ? " " + t("(추정)") : ""}`,
+            h("div", { class: "muted" }, t("정산 {a} · 공제 {b}", { a: won(d.sales), b: won(d.deduct) })),
+            h("div", { class: matched.has(x.expected_date) ? "ok-text" : "muted" }, matched.has(x.expected_date) ? "✓ " + t("입금 확인") : t("통장에 같은 금액 없음")),
+            d.carried !== 0 && h("div", { class: "muted" }, t("앞 날짜에서 넘어온 공제 {amt} 포함", { amt: won(d.carried) }))),
+          h("b", { class: "num" }, won(x.amount)));
+      }),
+      res.skipped.map((k) => h("p", { class: "muted" }, t("'{file}' 파일에서 뺀 줄 {n}개: {reason}", { file: k.file === "sales" ? names.a : names.b, n: k.n, reason: reason[k.reason] }))));
+  }
   // 돌쇠네 정산서: 입금일 규칙이 파일에 없어 "정산기간 끝 + N일"로 둔다 (경미 주임께 확인 후 바꾸면 됨)
   let dolsoeDays = 5;
   const upDolsoe = () => pickFile(".xlsx,.xls", async (rows) => {
@@ -171,7 +229,7 @@ export async function renderSettle(root, onBack) {
       h("h2", { class: "sec-title" }, t("자료 올리기")),
       h("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
         h("button", { class: "btn primary slim", disabled: busy, onclick: upBank }, "🏦 " + t("통장 거래내역")),
-        h("button", { class: "btn ghost slim", disabled: busy, onclick: () => upSettle("naver") }, t("네이버 정산내역")),
+        h("button", { class: "btn ghost slim", disabled: busy, onclick: upNaver }, t("네이버 정산내역")),
         h("button", { class: "btn ghost slim", disabled: busy, onclick: () => upSettle("talkdeal") }, t("톡딜 정산내역")),
         h("button", { class: "btn ghost slim", disabled: busy, onclick: upDolsoe }, t("돌쇠네 정산서")),
         h("button", { class: "btn ghost slim", disabled: busy, onclick: upGrip }, t("착밀(Grip) 정산")),
@@ -180,7 +238,8 @@ export async function renderSettle(root, onBack) {
         h("button", { class: "btn ghost slim", onclick: addManual }, t("＋ 직접 추가"))),
       h("p", { class: "muted" }, t("세금계산서 입금기한: 작성일 +") + " ", term, unitDay + " · " + t("돌쇠 입금: 정산기간 끝 +") + " ",
         h("input", { class: "inp", type: "number", min: "0", value: String(dolsoeDays), style: "width:60px;display:inline-block", onchange: (e) => { dolsoeDays = Number(e.target.value) || 0; } }), unitDay + "  " + t("(같은 파일을 다시 올려도 중복되지 않아요)")),
-      h("p", { class: "muted" }, t("네이버·톡딜은 '일별 정산({a}·{b})' 파일이 정확해요. 건별 파일은 예정(추정)으로만 들어가고, 일별 파일을 올리면 확정 금액으로 바뀌어요.", { a: "정산확정금액", b: "대금지급현황" })),
+      h("p", { class: "muted" }, t("네이버는 '{a}'과 '{b}' 두 파일을 한꺼번에 고르면 혜택 공제까지 계산해요. 저장하기 전에 날짜별 금액을 먼저 보여 줘요.", { a: "건별 정산내역", b: "혜택정산 상세내역" })),
+      h("p", { class: "muted" }, t("톡딜은 '{b}' 파일이 정확해요. 건별 파일은 예정(추정)으로만 들어가고, '{b}' 파일을 올리면 확정 금액으로 바뀌어요.", { b: "대금지급현황" })),
       busy && h("p", { class: "muted" }, t("읽는 중…")),
       recv.length === 0
         ? h("p", { class: "muted", style: "margin-top:16px" }, t("받을 돈 자료(네이버·톡딜 정산, 돌쇠, 착밀, 매출 계산서)를 올리면 미입금·금액 차이를 여기서 찾아 드려요. 지금은 통장 내역과 매입 계산서만 올려도 매출·지출 보고에 쓰여요."))
